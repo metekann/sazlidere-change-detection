@@ -1,0 +1,582 @@
+
+/*
+ EHB 466E - Sazlidere Project
+ Annual Monitoring of Vegetation-to-Built-Up
+ Land Conversion (2018-2025)
+
+ Google Earth Engine - v3
+
+ Study area: Sazlidere, Istanbul
+ Note: The study boundary is an approximate
+ rectangle, not an official watershed boundary.
+
+ Results are preliminary and not yet validated
+ against independent reference data.
+*/
+
+// ========================================
+// 1. STUDY AREA AND SETTINGS
+// ========================================
+
+var region = ee.Geometry.Rectangle([
+  28.62, 41.10, 28.78, 41.20
+]);
+
+var YEARS = [
+  2018, 2019, 2020, 2021,
+  2022, 2023, 2024, 2025
+];
+
+var SCALE = 20;
+
+var VEG_2018 = 0.35;
+var VEG_NOW = 0.25;
+var NDBI_NOW = 0.0;
+var NDBI_GAIN = 0.10;
+
+// ========================================
+// 2. SENTINEL-2 DATA
+// ========================================
+
+function clearSky(image) {
+
+  var scl = image.select('SCL');
+
+  var mask = scl.neq(0)
+    .and(scl.neq(1))
+    .and(scl.neq(3))
+    .and(scl.neq(8))
+    .and(scl.neq(9))
+    .and(scl.neq(10))
+    .and(scl.neq(11));
+
+  return image.updateMask(mask);
+}
+
+function loadYear(year) {
+
+  var collection = ee.ImageCollection(
+    'COPERNICUS/S2_SR_HARMONIZED'
+  )
+    .filterBounds(region)
+    .filterDate(
+      year + '-06-01',
+      year + '-10-01'
+    )
+    .filter(
+      ee.Filter.lt(
+        'CLOUDY_PIXEL_PERCENTAGE', 70
+      )
+    )
+    .map(clearSky)
+    .select([
+      'B2', 'B3', 'B4', 'B8', 'B11'
+    ]);
+
+  print(
+    'Sentinel-2 images - ' + year,
+    collection.size()
+  );
+
+  var image = collection.median()
+    .clip(region);
+
+  var ndvi = image.normalizedDifference([
+    'B8', 'B4'
+  ]).rename('NDVI');
+
+  var ndbi = image.normalizedDifference([
+    'B11', 'B8'
+  ]).rename('NDBI');
+
+  var dw = ee.ImageCollection(
+    'GOOGLE/DYNAMICWORLD/V1'
+  )
+    .filterBounds(region)
+    .filterDate(
+      year + '-06-01',
+      year + '-10-01'
+    )
+    .select('label')
+    .mode()
+    .rename('DW')
+    .clip(region);
+
+  return {
+    year: year,
+    rgb: image,
+    ndvi: ndvi,
+    ndbi: ndbi,
+    dw: dw
+  };
+}
+
+// Load all eight years
+var annual = YEARS.map(loadYear);
+
+var first = annual[0];
+
+// ========================================
+// 3. COMMON VALID AREA
+// ========================================
+
+// Use only pixels with valid NDVI and NDBI
+// in every year.
+
+var commonMask = ee.Image.constant(1)
+  .clip(region);
+
+annual.forEach(function(x) {
+
+  commonMask = commonMask
+    .and(x.ndvi.mask())
+    .and(x.ndbi.mask());
+
+});
+
+commonMask = commonMask
+  .rename('valid')
+  .selfMask();
+
+// Vegetation in 2018
+var initialVegetation = first.ndvi
+  .gt(VEG_2018)
+  .updateMask(commonMask);
+
+// ========================================
+// 4. PUBLISHED METHOD ADAPTATION
+// ========================================
+
+/*
+ Zha, Gao & Ni (2003)
+
+ NDBI / NDVI binary classification
+ with spatial filtering.
+
+ This is an adaptation to Sentinel-2,
+ not an exact reproduction of the
+ original Landsat methodology.
+*/
+
+function zhaInspiredBuilt(x) {
+
+  var candidate = x.ndbi.gt(0)
+    .and(x.ndvi.lte(0));
+
+  return candidate
+    .focal_median({
+      radius: 2,
+      kernelType: 'square',
+      units: 'pixels'
+    })
+    .updateMask(commonMask);
+}
+
+var benchmark2018 = zhaInspiredBuilt(first);
+
+// ========================================
+// 5. ANNUAL CLASSIFICATION
+// ========================================
+
+annual.forEach(function(x) {
+
+  // Vegetation in the current year
+  x.vegetation = x.ndvi.gt(VEG_2018)
+    .updateMask(commonMask);
+
+  // Vegetation loss relative to 2018
+  x.vegetationLoss = initialVegetation
+    .and(x.ndvi.lte(VEG_2018))
+    .updateMask(commonMask);
+
+  // Change in NDBI relative to 2018
+  x.ndbiChange = x.ndbi.subtract(
+    first.ndbi
+  );
+
+  // Method without NDBI (ablation)
+  x.ablation = initialVegetation
+    .and(x.ndvi.lt(VEG_NOW))
+    .updateMask(commonMask);
+
+  // Our NDVI + NDBI method
+  x.candidate = x.ablation
+    .and(x.ndbi.gt(NDBI_NOW))
+    .and(x.ndbiChange.gt(NDBI_GAIN))
+    .updateMask(commonMask);
+
+  // Published benchmark adaptation
+  x.benchmarkBuilt = zhaInspiredBuilt(x);
+
+  x.benchmarkChange = benchmark2018.not()
+    .and(x.benchmarkBuilt)
+    .updateMask(commonMask);
+
+  // Dynamic World built-up class
+  x.dwBuilt = x.dw.eq(6)
+    .updateMask(commonMask)
+    .updateMask(x.dw.mask());
+
+});
+
+// ========================================
+// 6. TWO-YEAR PERSISTENCE
+// ========================================
+
+/*
+ If a pixel satisfies our conversion rules
+ in two consecutive years, it becomes a
+ stronger candidate for persistent change.
+
+ Example:
+ 2023 = candidate
+ 2024 = candidate
+ -> confirmed by our two-year rule
+
+ This is NOT independent proof of a building.
+*/
+
+var cumulative = ee.Image.constant(0)
+  .clip(region)
+  .updateMask(commonMask)
+  .eq(1);
+
+annual.forEach(function(x, index) {
+
+  if (index === 0) {
+
+    x.twoYear = cumulative;
+
+  } else {
+
+    x.twoYear = annual[index - 1]
+      .candidate
+      .and(x.candidate)
+      .updateMask(commonMask);
+
+    cumulative = cumulative
+      .or(x.twoYear)
+      .updateMask(commonMask);
+  }
+
+  x.cumulative = cumulative;
+});
+
+// ========================================
+// 7. AREA CALCULATIONS
+// ========================================
+
+function summaryRow(x) {
+
+  var dwValid = commonMask
+    .and(x.dw.mask())
+    .selfMask();
+
+  var pixelArea = ee.Image.pixelArea()
+    .divide(1e6);
+
+  var layers = ee.Image.cat([
+
+    pixelArea.updateMask(commonMask)
+      .rename('valid_km2'),
+
+    pixelArea.updateMask(x.vegetation)
+      .rename('vegetation_km2'),
+
+    pixelArea.updateMask(x.vegetationLoss)
+      .rename('ndvi_loss_vs_2018_km2'),
+
+    pixelArea.updateMask(x.ablation)
+      .rename('ablation_km2'),
+
+    pixelArea.updateMask(x.candidate)
+      .rename('candidate_km2'),
+
+    pixelArea.updateMask(x.twoYear)
+      .rename('two_year_km2'),
+
+    pixelArea.updateMask(x.cumulative)
+      .rename('cumulative_km2'),
+
+    pixelArea.updateMask(x.benchmarkChange)
+      .rename('zha_adapted_km2'),
+
+    pixelArea.updateMask(dwValid)
+      .rename('dw_valid_km2'),
+
+    pixelArea.updateMask(x.dwBuilt)
+      .rename('dw_built_km2')
+
+  ]);
+
+  var values = layers.reduceRegion({
+
+    reducer: ee.Reducer.sum(),
+    geometry: region,
+    scale: SCALE,
+    maxPixels: 1e9,
+    tileScale: 4
+
+  });
+
+  return ee.Feature(null, values)
+    .set('year', x.year);
+}
+
+var results = ee.FeatureCollection(
+  annual.map(summaryRow)
+).sort('year');
+
+// ========================================
+// 8. CONSOLE RESULTS
+// ========================================
+
+print('================================');
+print('SAZLIDERE - ANNUAL RESULTS');
+print('================================');
+
+print(
+  'Study area (km2)',
+  region.area().divide(1e6)
+);
+
+print(
+  'Annual results table',
+  results
+);
+
+// Compact year-by-year results
+print(
+  'Year | Vegetation | Candidate | ' +
+  'Two-year | DW built-up',
+
+  results.reduceColumns({
+
+    reducer: ee.Reducer.toList(5),
+
+    selectors: [
+      'year',
+      'vegetation_km2',
+      'candidate_km2',
+      'two_year_km2',
+      'dw_built_km2'
+    ]
+
+  }).get('list')
+);
+
+// ========================================
+// 9. TIME SERIES CHARTS
+// ========================================
+
+// Chart 1: Annual vegetation area
+
+var vegetationChart =
+  ui.Chart.feature.byFeature(
+    results,
+    'year',
+    ['vegetation_km2']
+  )
+  .setChartType('LineChart')
+  .setOptions({
+
+    title: 'Vegetation Area (2018-2025)',
+
+    hAxis: {
+      title: 'Year',
+      format: '####'
+    },
+
+    vAxis: {
+      title: 'Area (km2)'
+    },
+
+    lineWidth: 3,
+    pointSize: 5,
+    legend: {position: 'none'}
+
+  });
+
+print(vegetationChart);
+
+// Chart 2: Conversion candidates
+
+var conversionChart =
+  ui.Chart.feature.byFeature(
+
+    results,
+    'year',
+
+    [
+      'candidate_km2',
+      'two_year_km2',
+      'cumulative_km2'
+    ]
+
+  )
+  .setChartType('LineChart')
+  .setOptions({
+
+    title:
+      'Candidate Conversion and Persistence',
+
+    hAxis: {
+      title: 'Year',
+      format: '####'
+    },
+
+    vAxis: {
+      title: 'Area (km2)'
+    },
+
+    lineWidth: 2,
+    pointSize: 5
+
+  });
+
+print(conversionChart);
+
+// Chart 3: Dynamic World built-up area
+
+var dynamicWorldChart =
+  ui.Chart.feature.byFeature(
+
+    results,
+    'year',
+    ['dw_built_km2']
+
+  )
+  .setChartType('LineChart')
+  .setOptions({
+
+    title: 'Dynamic World Built-Up Area',
+
+    hAxis: {
+      title: 'Year',
+      format: '####'
+    },
+
+    vAxis: {
+      title: 'Area (km2)'
+    },
+
+    lineWidth: 2,
+    pointSize: 5,
+    legend: {position: 'none'}
+
+  });
+
+print(dynamicWorldChart);
+
+// ========================================
+// 10. MAP LAYERS
+// ========================================
+
+var rgbVis = {
+  bands: ['B4', 'B3', 'B2'],
+  min: 0,
+  max: 3000
+};
+
+Map.addLayer(
+  first.rgb,
+  rgbVis,
+  'Satellite 2018',
+  false
+);
+
+Map.addLayer(
+  annual[7].rgb,
+  rgbVis,
+  'Satellite 2025',
+  true
+);
+
+Map.addLayer(
+  annual[7].vegetationLoss.selfMask(),
+  {palette: ['ff9830']},
+  'Vegetation Loss (orange)',
+  false
+);
+
+Map.addLayer(
+  annual[7].candidate.selfMask(),
+  {palette: ['ff00ff']},
+  'Candidate Conversion 2025 (pink)',
+  false
+);
+
+Map.addLayer(
+  annual[7].cumulative.selfMask(),
+  {palette: ['18b56b']},
+  'Persistent Candidates to 2025 (green)',
+  true
+);
+
+Map.addLayer(
+  annual[7].dwBuilt.selfMask(),
+  {palette: ['d63d34']},
+  'Dynamic World Built-Up 2025 (red)',
+  false
+);
+
+// Annual candidate maps
+YEARS.forEach(function(year, index) {
+
+  if (index > 0) {
+
+    Map.addLayer(
+      annual[index].candidate.selfMask(),
+      {palette: ['ff00ff']},
+      'Candidate Conversion ' + year,
+      false
+    );
+  }
+
+});
+
+// Study area outline
+Map.addLayer(
+
+  ee.Image().byte().paint(region, 1, 2),
+
+  {palette: ['ffff00']},
+
+  'Study Area Boundary',
+  true
+
+);
+
+Map.centerObject(region, 11);
+
+// ========================================
+// 11. EXPORT RESULTS TO GOOGLE DRIVE
+// ========================================
+
+Export.table.toDrive({
+
+  collection: results,
+
+  description:
+    'Sazlidere_Annual_v3_2018_2025',
+
+  fileFormat: 'CSV',
+
+  selectors: [
+    'year',
+    'valid_km2',
+    'vegetation_km2',
+    'ndvi_loss_vs_2018_km2',
+    'ablation_km2',
+    'candidate_km2',
+    'two_year_km2',
+    'cumulative_km2',
+    'zha_adapted_km2',
+    'dw_valid_km2',
+    'dw_built_km2'
+  ]
+
+});
+
+print('Analysis completed.');
+print('Export: Tasks > RUN > Google Drive');
