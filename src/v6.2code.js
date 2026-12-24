@@ -9,7 +9,8 @@
  1) Fixed missing 'point_id' column in Section 14 CSV export selectors.
  2) Added Spring 2018 & 2025 RGB/NDVI map layers + valid coverage (%) checks.
  3) Replaced single-year WorldCover check with direct 2020->2021 conversion
-    comparison (WorldCover vs Proposed vs Dynamic World).
+    comparison (WorldCover vs Proposed V6 spring check vs Dynamic World)
+    and added 2021 Summer RGB reference layer (08d).
  4) Added 3-class final map (Persistent veg / V6 candidate / Other - non-converted)
     + compact multi-layer legend switcher matching layer palettes.
  5) Replaced DW 2025 built-up layer with DW 2018->2025 conversion layer (07).
@@ -596,9 +597,25 @@ var wcConv2021 = wc2020Veg
   .updateMask(wcBothValid)
   .rename('wc_conv_20_21');
 
-// Same-year (2020->2021) masks from our rule & Dynamic World
+// Same-year (2020->2021) V6 spring check rule & Dynamic World
+var spring2020 = loadSpring(2020).ndvi;
+var spring2021 = loadSpring(2021).ndvi;
+
+var y2020 = annual[2];
 var y2021 = annual[3]; // 2020 -> 2021 transition
-var propConv2021 = y2021.yearlyConversion.updateMask(wcBothValid);
+
+var v6Green2020 = y2020.vegetation
+  .or(spring2020.unmask(-1).gt(V6_SPRING_2018_MIN))
+  .updateMask(wcBothValid);
+
+var propConv2021 = v6Green2020
+  .and(y2021.ndvi.lt(VEG_NOW))
+  .and(spring2021.unmask(1).lt(V6_SPRING_MAX))
+  .and(y2021.ndbi.gt(NDBI_NOW))          // suyu ve su altı pikselleri eler
+  .and(wc2021.neq(80))                   // WorldCover su sınıfını (80) hariç tutar
+  .updateMask(wcBothValid)
+  .rename('v6_conv_20_21');
+  
 var dwConv2021 = y2021.dwYearlyConversion.updateMask(wcBothValid);
 
 var ovPropWc = propConv2021.and(wcConv2021);
@@ -609,11 +626,11 @@ var wcCompStats = ee.Image.cat([
   pixelArea.updateMask(wcBothValid).rename('wc_valid_20_21_km2'),
   pixelArea.multiply(wc2021Built.unmask(0)).updateMask(wcBothValid).rename('wc2021_built_km2'),
   pixelArea.multiply(wcConv2021.unmask(0)).updateMask(wcBothValid).rename('wc_conv_20_21_km2'),
-  pixelArea.multiply(propConv2021.unmask(0)).updateMask(wcBothValid).rename('proposed_conv_20_21_km2'),
+  pixelArea.multiply(propConv2021.unmask(0)).updateMask(wcBothValid).rename('proposed_v6_conv_20_21_km2'),
   pixelArea.multiply(dwConv2021.unmask(0)).updateMask(wcBothValid).rename('dw_conv_20_21_km2'),
-  pixelArea.multiply(ovPropWc.unmask(0)).updateMask(wcBothValid).rename('overlap_proposed_vs_wc_km2'),
+  pixelArea.multiply(ovPropWc.unmask(0)).updateMask(wcBothValid).rename('overlap_proposed_v6_vs_wc_km2'),
   pixelArea.multiply(ovDwWc.unmask(0)).updateMask(wcBothValid).rename('overlap_dw_vs_wc_km2'),
-  pixelArea.multiply(ovPropDw.unmask(0)).updateMask(wcBothValid).rename('overlap_proposed_vs_dw_km2')
+  pixelArea.multiply(ovPropDw.unmask(0)).updateMask(wcBothValid).rename('overlap_proposed_v6_vs_dw_km2')
 ]).reduceRegion({
   reducer: ee.Reducer.sum(),
   geometry: region,
@@ -623,16 +640,72 @@ var wcCompStats = ee.Image.cat([
   tileScale: 4
 });
 
-print('========== ESA WORLDCOVER 2020->2021 DIRECT COMPARISON ==========');
+print('========== ESA WORLDCOVER 2020->2021 DIRECT COMPARISON (V6) ==========');
 print('2020->2021 conversion & overlap areas (km2)', wcCompStats);
 
-var wcProp = ee.Number(wcCompStats.get('proposed_conv_20_21_km2'));
+var wcProp = ee.Number(wcCompStats.get('proposed_v6_conv_20_21_km2'));
 var wcOnly = ee.Number(wcCompStats.get('wc_conv_20_21_km2'));
-var wcOv = ee.Number(wcCompStats.get('overlap_proposed_vs_wc_km2'));
+var wcOv = ee.Number(wcCompStats.get('overlap_proposed_v6_vs_wc_km2'));
 var wcUnion = wcProp.add(wcOnly).subtract(wcOv);
 
-print('2020->2021 IoU (Proposed vs WorldCover, %)',
+print('2020->2021 IoU (Proposed V6 vs WorldCover, %)',
   ee.Algorithms.If(wcUnion.gt(0), wcOv.divide(wcUnion).multiply(100), null)
+);
+
+// 2020->2021 Conversion Comparison Chart (3 approaches)
+var wcChartFc = ee.FeatureCollection([
+  ee.Feature(null, {
+    label: 'WorldCover (2020->2021)',
+    area_km2: wcCompStats.get('wc_conv_20_21_km2')
+  }),
+  ee.Feature(null, {
+    label: 'Proposed V6 (2020->2021)',
+    area_km2: wcCompStats.get('proposed_v6_conv_20_21_km2')
+  }),
+  ee.Feature(null, {
+    label: 'Dynamic World (2020->2021)',
+    area_km2: wcCompStats.get('dw_conv_20_21_km2')
+  })
+]);
+
+print(
+  ui.Chart.feature.byFeature(wcChartFc, 'label', ['area_km2'])
+    .setChartType('ColumnChart')
+    .setOptions({
+      title: '2020->2021 Vegetation-to-Built-Up Conversion (3 Approaches)',
+      hAxis: {title: 'Method'},
+      vAxis: {title: 'Area (km2)', minValue: 0},
+      colors: ['#ff9100'],
+      legend: {position: 'none'}
+    })
+);
+
+// Optional: Pairwise overlap chart (km2)
+var wcOverlapChartFc = ee.FeatureCollection([
+  ee.Feature(null, {
+    pair: 'Proposed V6 ∩ WC',
+    overlap_km2: wcCompStats.get('overlap_proposed_v6_vs_wc_km2')
+  }),
+  ee.Feature(null, {
+    pair: 'DW ∩ WC',
+    overlap_km2: wcCompStats.get('overlap_dw_vs_wc_km2')
+  }),
+  ee.Feature(null, {
+    pair: 'Proposed V6 ∩ DW',
+    overlap_km2: wcCompStats.get('overlap_proposed_v6_vs_dw_km2')
+  })
+]);
+
+print(
+  ui.Chart.feature.byFeature(wcOverlapChartFc, 'pair', ['overlap_km2'])
+    .setChartType('ColumnChart')
+    .setOptions({
+      title: '2020->2021 Pairwise Spatial Overlap (km2)',
+      hAxis: {title: 'Comparison Pair'},
+      vAxis: {title: 'Overlap Area (km2)', minValue: 0},
+      colors: ['#16a34a'],
+      legend: {position: 'none'}
+    })
 );
 
 // ========================================
@@ -885,8 +958,9 @@ Map.addLayer(spring2018, ndviVis, '05 | Spring NDVI 2018', false);
 Map.addLayer(spring2025, ndviVis, '06 | Spring NDVI 2025', false);
 Map.addLayer(dwChange1825.updateMask(commonMask).selfMask(), {palette: ['d63d34']}, '07 | DW Conversion (2018->2025)', false);
 Map.addLayer(wcConv2021.selfMask(), {palette: ['ff9100']}, '08a | WorldCover Conv (2020->2021)', false);
-Map.addLayer(propConv2021.selfMask(), {palette: ['c026d3']}, '08b | Proposed Conv (2020->2021)', false);
+Map.addLayer(propConv2021.selfMask(), {palette: ['c026d3']}, '08b | Proposed V6 Conv (2020->2021)', false);
 Map.addLayer(dwConv2021.selfMask(), {palette: ['2563eb']}, '08c | DW Conv (2020->2021)', false);
+Map.addLayer(annual[3].rgb, rgbVis, '08d | RGB 2021 (Summer)', false);
 Map.addLayer(final3Map, {min: 1, max: 3, palette: ['2e7d32', 'e53935', 'bdbdbd']}, '09 | V6 Final 3-Class Map', false);
 Map.addLayer(v6Change.selfMask(), {palette: ['00e5ff']}, '10 | V6 | Spring Check Candidates', true);
 Map.addLayer(last.persistentNow.selfMask(), {palette: ['11c77b']}, '11 | Persistent 2024 AND 2025 (NDVI+NDBI)', false);
@@ -1009,7 +1083,7 @@ var legendViews = {
   },
   '08 | 2020->2021 Comparison': function() {
     legendBody.add(makeRow('#ff9100', '08a: WorldCover Conv (2020->2021)'));
-    legendBody.add(makeRow('#c026d3', '08b: Proposed Conv (2020->2021)'));
+    legendBody.add(makeRow('#c026d3', '08b: Proposed V6 Conv (2020->2021)'));
     legendBody.add(makeRow('#2563eb', '08c: DW Conv (2020->2021)'));
   },
   '07 / 10 / 11 | Masks & Points': function() {
