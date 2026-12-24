@@ -8,12 +8,14 @@
  Updates in V6.2:
  1) Fixed missing 'point_id' column in Section 14 CSV export selectors.
  2) Added Spring 2018 & 2025 RGB/NDVI map layers + valid coverage (%) checks.
- 3) Added ESA WorldCover 2020 (v100) & 2021 (v200) 20 m cross-check.
+ 3) Replaced single-year WorldCover check with direct 2020->2021 conversion
+    comparison (WorldCover vs Proposed vs Dynamic World).
  4) Added 3-class final map (Persistent veg / V6 candidate / Other - non-converted)
     + compact multi-layer legend switcher matching layer palettes.
- 5) Added Zha (2003) step-by-step diagnostic to explain near-zero F1 numerically.
- 6) Removed duplicate persistence layer; added SHOW_EXTRA_LAYERS switch for clean demo.
- 7) Added lightweight end-to-end runtime timer.
+ 5) Replaced DW 2025 built-up layer with DW 2018->2025 conversion layer (07).
+ 6) Added Zha (2003) step-by-step diagnostic to explain near-zero F1 numerically.
+ 7) Removed duplicate persistence layer; added SHOW_EXTRA_LAYERS switch for clean demo.
+ 8) Added lightweight end-to-end runtime timer.
 
  Study area is a pilot rectangle, NOT the official Sazlidere watershed boundary.
 */
@@ -549,7 +551,7 @@ print('========== ZHA (2003) DIAGNOSTIC ==========');
 print('Step-by-step area in 2025 (km2)', zhaDiagStats);
 
 // ========================================
-// 12. ESA WORLDCOVER 2020/2021 CROSS-CHECK
+// 12. ESA WORLDCOVER 2020->2021 DIRECT COMPARISON
 // ========================================
 
 // Secondary context product (CC BY 4.0); NOT independent ground truth.
@@ -573,33 +575,45 @@ function loadWorldCover(collectionId) {
 var wc2020 = loadWorldCover('ESA/WorldCover/v100');
 var wc2021 = loadWorldCover('ESA/WorldCover/v200');
 
-var wcValid2020 = commonMask.and(wc2020.mask()).selfMask();
-var wcValid2021 = commonMask.and(wc2021.mask()).selfMask();
+var wcBothValid = commonMask
+  .and(wc2020.mask())
+  .and(wc2021.mask())
+  .selfMask();
 
-var wc2020Built = wc2020.eq(50).updateMask(wcValid2020);
-var wc2021Built = wc2021.eq(50).updateMask(wcValid2021);
-var wc2021Crop  = wc2021.eq(40).updateMask(wcValid2021);
-var wc2021Bare  = wc2021.eq(60).updateMask(wcValid2021);
-var wc2021Water = wc2021.eq(80).updateMask(wcValid2021);
-var wc2021NatVeg = wc2021.eq(10)
-  .or(wc2021.eq(20))
-  .or(wc2021.eq(30))
-  .or(wc2021.eq(90))
-  .or(wc2021.eq(95))
-  .or(wc2021.eq(100))
-  .updateMask(wcValid2021);
+var wc2020Veg = wc2020.eq(10)
+  .or(wc2020.eq(20))
+  .or(wc2020.eq(30))
+  .or(wc2020.eq(40))
+  .or(wc2020.eq(90))
+  .or(wc2020.eq(95))
+  .or(wc2020.eq(100));
 
-var wcStats = ee.Image.cat([
-  pixelArea.updateMask(wcValid2020).rename('wc2020_valid_km2'),
-  pixelArea.updateMask(wcValid2021).rename('wc2021_valid_km2'),
-  pixelArea.multiply(wc2020Built.unmask(0)).updateMask(wcValid2020).rename('wc2020_built_km2'),
-  pixelArea.multiply(wc2021Built.unmask(0)).updateMask(wcValid2021).rename('wc2021_built_km2'),
-  pixelArea.multiply(v6Change.and(wc2020Built).unmask(0)).updateMask(wcValid2020).rename('v6_in_wc2020_built_km2'),
-  pixelArea.multiply(v6Change.and(wc2021Built).unmask(0)).updateMask(wcValid2021).rename('v6_in_wc2021_built_km2'),
-  pixelArea.multiply(v6Change.and(wc2021Crop).unmask(0)).updateMask(wcValid2021).rename('v6_in_wc2021_crop_km2'),
-  pixelArea.multiply(v6Change.and(wc2021NatVeg).unmask(0)).updateMask(wcValid2021).rename('v6_in_wc2021_natveg_km2'),
-  pixelArea.multiply(v6Change.and(wc2021Bare).unmask(0)).updateMask(wcValid2021).rename('v6_in_wc2021_bare_km2'),
-  pixelArea.multiply(v6Change.and(wc2021Water).unmask(0)).updateMask(wcValid2021).rename('v6_in_wc2021_water_km2')
+var wc2021Built = wc2021.eq(50).updateMask(wcBothValid);
+
+// WorldCover 2020 (veg/crop) -> 2021 (built-up) conversion
+var wcConv2021 = wc2020Veg
+  .and(wc2021.eq(50))
+  .updateMask(wcBothValid)
+  .rename('wc_conv_20_21');
+
+// Same-year (2020->2021) masks from our rule & Dynamic World
+var y2021 = annual[3]; // 2020 -> 2021 transition
+var propConv2021 = y2021.yearlyConversion.updateMask(wcBothValid);
+var dwConv2021 = y2021.dwYearlyConversion.updateMask(wcBothValid);
+
+var ovPropWc = propConv2021.and(wcConv2021);
+var ovDwWc = dwConv2021.and(wcConv2021);
+var ovPropDw = propConv2021.and(dwConv2021);
+
+var wcCompStats = ee.Image.cat([
+  pixelArea.updateMask(wcBothValid).rename('wc_valid_20_21_km2'),
+  pixelArea.multiply(wc2021Built.unmask(0)).updateMask(wcBothValid).rename('wc2021_built_km2'),
+  pixelArea.multiply(wcConv2021.unmask(0)).updateMask(wcBothValid).rename('wc_conv_20_21_km2'),
+  pixelArea.multiply(propConv2021.unmask(0)).updateMask(wcBothValid).rename('proposed_conv_20_21_km2'),
+  pixelArea.multiply(dwConv2021.unmask(0)).updateMask(wcBothValid).rename('dw_conv_20_21_km2'),
+  pixelArea.multiply(ovPropWc.unmask(0)).updateMask(wcBothValid).rename('overlap_proposed_vs_wc_km2'),
+  pixelArea.multiply(ovDwWc.unmask(0)).updateMask(wcBothValid).rename('overlap_dw_vs_wc_km2'),
+  pixelArea.multiply(ovPropDw.unmask(0)).updateMask(wcBothValid).rename('overlap_proposed_vs_dw_km2')
 ]).reduceRegion({
   reducer: ee.Reducer.sum(),
   geometry: region,
@@ -609,8 +623,17 @@ var wcStats = ee.Image.cat([
   tileScale: 4
 });
 
-print('========== ESA WORLDCOVER CHECK ==========');
-print('WorldCover 2020/2021 context & V6 overlap (km2)', wcStats);
+print('========== ESA WORLDCOVER 2020->2021 DIRECT COMPARISON ==========');
+print('2020->2021 conversion & overlap areas (km2)', wcCompStats);
+
+var wcProp = ee.Number(wcCompStats.get('proposed_conv_20_21_km2'));
+var wcOnly = ee.Number(wcCompStats.get('wc_conv_20_21_km2'));
+var wcOv = ee.Number(wcCompStats.get('overlap_proposed_vs_wc_km2'));
+var wcUnion = wcProp.add(wcOnly).subtract(wcOv);
+
+print('2020->2021 IoU (Proposed vs WorldCover, %)',
+  ee.Algorithms.If(wcUnion.gt(0), wcOv.divide(wcUnion).multiply(100), null)
+);
 
 // ========================================
 // 13. FINAL 3-CLASS MAP
@@ -853,23 +876,17 @@ if (LABELS_ASSET) {
 var rgbVis = {bands: ['B4', 'B3', 'B2'], min: 0, max: 3000};
 var ndviVis = {min: 0, max: 0.8, palette: ['7f5539', 'fef08a', '66bb6a', '1b5e20']};
 
-var wcClasses = [10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100];
-var wcIndices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-var wcPalette = [
-  '006400', 'ffbb22', 'ffff4c', 'f096ff', 'fa0000',
-  'b4b4b4', 'f0f0f0', '0064c8', '0096a0', '00cf75', 'fae6a0'
-];
-var wc2021Display = wc2021.remap(wcClasses, wcIndices).rename('WC_vis');
-
-// Core demo layers (13 clean layers, no duplicates)
+// Core demo layers
 Map.addLayer(first.rgb, rgbVis, '01 | RGB 2018 (Summer)', false);
 Map.addLayer(last.rgb, rgbVis, '02 | RGB 2025 (Summer)', true);
 Map.addLayer(spring2018Obj.rgb, rgbVis, '03 | Spring RGB 2018 (Apr-May)', false);
 Map.addLayer(spring2025Obj.rgb, rgbVis, '04 | Spring RGB 2025 (Apr-May)', false);
 Map.addLayer(spring2018, ndviVis, '05 | Spring NDVI 2018', false);
 Map.addLayer(spring2025, ndviVis, '06 | Spring NDVI 2025', false);
-Map.addLayer(last.dwBuilt.selfMask(), {palette: ['d63d34']}, '07 | Context: DW Built-Up 2025', false);
-Map.addLayer(wc2021Display, {min: 0, max: 10, palette: wcPalette}, '08 | Context: ESA WorldCover 2021 (20 m)', false);
+Map.addLayer(dwChange1825.updateMask(commonMask).selfMask(), {palette: ['d63d34']}, '07 | DW Conversion (2018->2025)', false);
+Map.addLayer(wcConv2021.selfMask(), {palette: ['ff9100']}, '08a | WorldCover Conv (2020->2021)', false);
+Map.addLayer(propConv2021.selfMask(), {palette: ['c026d3']}, '08b | Proposed Conv (2020->2021)', false);
+Map.addLayer(dwConv2021.selfMask(), {palette: ['2563eb']}, '08c | DW Conv (2020->2021)', false);
 Map.addLayer(final3Map, {min: 1, max: 3, palette: ['2e7d32', 'e53935', 'bdbdbd']}, '09 | V6 Final 3-Class Map', false);
 Map.addLayer(v6Change.selfMask(), {palette: ['00e5ff']}, '10 | V6 | Spring Check Candidates', true);
 Map.addLayer(last.persistentNow.selfMask(), {palette: ['11c77b']}, '11 | Persistent 2024 AND 2025 (NDVI+NDBI)', false);
@@ -990,18 +1007,13 @@ var legendViews = {
       '0.0 (Bare/Built)', '0.8 (Dense Veg)', 'NDVI'
     ));
   },
-  '08 | ESA WorldCover 2021': function() {
-    legendBody.add(makeRow('#006400', 'Tree cover (10)'));
-    legendBody.add(makeRow('#ffbb22', 'Shrubland (20)'));
-    legendBody.add(makeRow('#ffff4c', 'Grassland (30)'));
-    legendBody.add(makeRow('#f096ff', 'Cropland (40)'));
-    legendBody.add(makeRow('#fa0000', 'Built-up (50)'));
-    legendBody.add(makeRow('#b4b4b4', 'Bare / sparse (60)'));
-    legendBody.add(makeRow('#0064c8', 'Permanent water (80)'));
-    legendBody.add(makeRow('#0096a0', 'Herbaceous wetland (90)'));
+  '08 | 2020->2021 Comparison': function() {
+    legendBody.add(makeRow('#ff9100', '08a: WorldCover Conv (2020->2021)'));
+    legendBody.add(makeRow('#c026d3', '08b: Proposed Conv (2020->2021)'));
+    legendBody.add(makeRow('#2563eb', '08c: DW Conv (2020->2021)'));
   },
   '07 / 10 / 11 | Masks & Points': function() {
-    legendBody.add(makeRow('#d63d34', '07: DW Built-Up 2025'));
+    legendBody.add(makeRow('#d63d34', '07: DW Conversion (2018->2025)'));
     legendBody.add(makeRow('#00e5ff', '10: V6 Spring Candidates'));
     legendBody.add(makeRow('#11c77b', '11: Persistent 2024 & 2025'));
     legendBody.add(makeRow('#ffff00', '12-13: Boundary / 250 Points'));
@@ -1073,7 +1085,7 @@ ee.Dictionary({
   annual_rows: results.size(),
   v6_km2: v6Area,
   final_3class_km2: final3Stats,
-  wc_check_km2: wcStats,
+  wc_check_km2: wcCompStats,
   zha_diag_km2: zhaDiagStats
 }).evaluate(function(val, err) {
   var elapsedSec = ((new Date().getTime() - _tStart) / 1000).toFixed(1);
