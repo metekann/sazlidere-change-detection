@@ -19,6 +19,10 @@ labels_final.csv and summary.json.
 
 Test set: the V6 thresholds were chosen on the even point_ids of the first
 round, so those points are never used for testing. Every other labelled point is.
+
+V6.3 (pred_v6w) is the V6 rule with open water removed: MNDWI of summer 2025 > 0
+is not a change. V6.2 (pred_v6) is the same rule without that mask. The mask was
+added after the errors of V6.2 had been seen, so V6.2 is kept for comparison.
 """
 import json
 import sys
@@ -29,8 +33,10 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
 
+MAIN = "pred_v6w"
 METHODS = {
-    "pred_v6": "V6 (spring check)",
+    "pred_v6w": "V6.3 (with water mask)",
+    "pred_v6": "V6.2 (no water mask)",
     "pred_dw_2025": "Dynamic World",
     "pred_ablation_2025": "NDVI only (ablation)",
     "pred_proposed_2025": "NDVI + NDBI, 2025",
@@ -163,20 +169,20 @@ def main(data, out):
     table.round(4).to_csv(out / "metrics.csv", index=False)
 
     diffs = []
-    good_v6 = test.pred_v6.to_numpy(int) == y
+    good_v6 = test[MAIN].to_numpy(int) == y
     for col, name in METHODS.items():
-        if col == "pred_v6":
+        if col == MAIN:
             continue
         other = test[col].to_numpy(int) == y
         only_v6, only_other = int((good_v6 & ~other).sum()), int((~good_v6 & other).sum())
-        row = {"V6 minus": name, "only_V6_right": only_v6, "only_other_right": only_other,
+        row = {"V6.3 minus": name, "only_V6.3_right": only_v6, "only_other_right": only_other,
                "McNemar_p": binomtest(only_v6, only_v6 + only_other).pvalue if only_v6 + only_other else 1.0}
         for m in ("F1", "MCC"):
-            d = store["pred_v6", "points"][1][m] - store[col, "points"][1][m]
-            row[m + "_diff"] = float(store["pred_v6", "points"][0][m] - store[col, "points"][0][m])
+            d = store[MAIN, "points"][1][m] - store[col, "points"][1][m]
+            row[m + "_diff"] = float(store[MAIN, "points"][0][m] - store[col, "points"][0][m])
             row[m + "_lo"], row[m + "_hi"] = np.nanpercentile(d, [2.5, 97.5])
-        d = store["pred_v6", "area-weighted"][1]["F1"] - store[col, "area-weighted"][1]["F1"]
-        row["F1_area_diff"] = float(store["pred_v6", "area-weighted"][0]["F1"] - store[col, "area-weighted"][0]["F1"])
+        d = store[MAIN, "area-weighted"][1]["F1"] - store[col, "area-weighted"][1]["F1"]
+        row["F1_area_diff"] = float(store[MAIN, "area-weighted"][0]["F1"] - store[col, "area-weighted"][0]["F1"])
         row["F1_area_lo"], row["F1_area_hi"] = np.nanpercentile(d, [2.5, 97.5])
         diffs.append(row)
     diffs = pd.DataFrame(diffs)
@@ -200,8 +206,8 @@ def main(data, out):
 
     change = area_w @ y
     lo, hi = np.percentile((boot * area_w) @ y, [2.5, 97.5])
-    errors = labelled[labelled.pred_v6 != labelled.label].copy()
-    errors["error"] = np.where(errors.pred_v6 == 1, "false alarm", "missed change")
+    errors = labelled[labelled[MAIN] != labelled.label].copy()
+    errors["error"] = np.where(errors[MAIN] == 1, "false alarm", "missed change")
     errors["in_test_set"] = ~errors.point_id.isin(tuned)
     errors["map"] = [f"https://www.google.com/maps/@{a:.6f},{o:.6f},300m/data=!3m1!1e3"
                      for a, o in zip(errors.latitude, errors.longitude)]

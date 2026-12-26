@@ -1,4 +1,4 @@
-labels_from,n,changes,V6 (spring check),Dynamic World,NDVI only (ablation),"NDVI + NDBI, 2025",v5 persistent rule,Zha et al. (2003)
-Egehan,206,38,0.648,0.575,0.319,0.222,0.364,0.091
-Metehan,206,26,0.712,0.453,0.318,0.23,0.338,0.125
-Umut,201,31,0.825,0.519,0.36,0.22,0.377,0.108
+labels_from,n,changes,V6.3 (with water mask),V6.2 (no water mask),Dynamic World,NDVI only (ablation),"NDVI + NDBI, 2025",v5 persistent rule,Zha et al. (2003)
+Egehan,206,38,0.638,0.648,0.575,0.319,0.222,0.364,0.091
+Metehan,206,26,0.702,0.712,0.453,0.318,0.23,0.338,0.125
+Umut,201,31,0.82,0.825,0.519,0.36,0.22,0.377,0.108

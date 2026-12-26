@@ -12,13 +12,14 @@ BLUE, GREY, DARK = "#1F5FA8", "#6B6B6B", "#222222"
 plt.rcParams.update({"font.size": 20, "axes.titlesize": 20, "axes.labelsize": 20, "xtick.labelsize": 18,
                      "ytick.labelsize": 20, "axes.spines.top": False, "axes.spines.right": False,
                      "savefig.dpi": 200, "figure.facecolor": "white"})
-NAMES = {"V6 (spring check)": "V6 (ours)", "Dynamic World": "Dynamic World", "v5 persistent rule": "Our old rule (v5)",
+NAMES = {"V6.3 (with water mask)": "V6.3 (ours)", "V6.2 (no water mask)": "V6.2 (no water mask)",
+         "Dynamic World": "Dynamic World", "v5 persistent rule": "Our old rule (v5)",
          "NDVI only (ablation)": "NDVI only", "NDVI + NDBI, 2025": "NDVI + NDBI", "Zha et al. (2003)": "Zha et al. 2003"}
 
 
 def scores(csv):
     t = pd.read_csv(csv).set_index(["method", "kind"])
-    fig, axes = plt.subplots(1, 3, figsize=(13, 5.6), sharey=True, layout="constrained")
+    fig, axes = plt.subplots(1, 3, figsize=(13, 6.4), sharey=True, layout="constrained")
     panels = [("F1", "points", "F1 score"), ("MCC", "points", "MCC"), ("F1", "area-weighted", "F1, weighted by area")]
     for ax, (m, kind, label) in zip(axes, panels):
         for i, name in enumerate(NAMES):
@@ -28,18 +29,18 @@ def scores(csv):
             ax.plot(r[m], i, "o" if first else "s", color=c, ms=14 if first else 10)
             if first:
                 ax.text(r[m], i - 0.28, f"{r[m]:.2f}", color=c, ha="center", va="bottom", fontweight="bold")
-        ax.set(xlabel=label, xlim=(-0.12, 1.04), ylim=(5.5, -0.85), xticks=[0, .25, .5, .75, 1])
+        ax.set(xlabel=label, xlim=(-0.12, 1.04), ylim=(6.5, -0.85), xticks=[0, .25, .5, .75, 1])
         ax.set_xticklabels(["0", "", "0.5", "", "1"])
         ax.grid(axis="x", color="#DDDDDD", lw=0.8)
         ax.set_axisbelow(True)
         ax.tick_params(axis="y", length=0)
-    axes[0].set_yticks(range(6), NAMES.values())
+    axes[0].set_yticks(range(7), NAMES.values())
     return fig
 
 
 def errors(crops):
     # sheet, row, column of the earlier image, its date, title, reason
-    ex = [("sheet_216_37.jpg", 0, 1, "Jul 2020", "Reservoir shore", "Grassy shore went\nunder water"),
+    ex = [("sheet_216_37.jpg", 0, 1, "Jul 2020", "Reservoir shore", "Water in May, but dry in\nthe summer images"),
           ("sheet_216_37.jpg", 1, 0, "Feb 2017", "Bare field", "Green in summer 2018,\nbare in 2025"),
           ("sheet_86_134.jpg", 0, 0, "Jul 2017", "Narrow park path", "Grass beside the path\nkeeps NDVI high"),
           ("sheet_86_134.jpg", 1, 0, "Feb 2017", "Edge of a yard", "Box is part yard,\npart bushes")]
@@ -58,8 +59,8 @@ def errors(crops):
             ax.axis("off")
         axes[0, k].set_title(title, loc="left", pad=8)
         axes[1, k].text(0, 139, why, fontsize=18, va="top", color=DARK)
-    for x0, x1, txt in ((0.005, 0.49, "False alarms: V6 says built, it is not"), (0.51, 0.995, "Missed: built, V6 did not see it")):
-        fig.text(x0, 0.942, txt, fontsize=22, fontweight="bold", va="bottom")
+    for x0, x1, txt in ((0.005, 0.49, "False alarms: V6.3 says built, it is not"), (0.51, 0.995, "Missed: built, V6.3 did not see it")):
+        fig.text(x0, 0.942, txt, fontsize=21, fontweight="bold", va="bottom")
         fig.add_artist(plt.Line2D([x0, x1], [0.927, 0.927], color=DARK, lw=1.5))
     fig.text(0.995, 0.005, "Images: Esri World Imagery Wayback. Yellow box: 20 m.", fontsize=18, ha="right", va="bottom", color=GREY)
     return fig
