@@ -1,0 +1,48 @@
+{
+  "labelled_0_or_1": 247,
+  "unsure": 3,
+  "unlabelled": 0,
+  "test_points": 204,
+  "test_changes": 32,
+  "test_points_blind": 204,
+  "test_points_per_stratum": {
+    "1": 38,
+    "2": 40,
+    "3": 38,
+    "4": 42,
+    "5": 46
+  },
+  "true_change_area_km2": [
+    8.71,
+    4.45,
+    14.32
+  ],
+  "annotator_agreement": {
+    "ties_without_decision": [
+      "N044",
+      "R019",
+      "R023"
+    ],
+    "Egehan - Metehan": {
+      "points": 250,
+      "agreement": 0.912,
+      "kappa": 0.675
+    },
+    "Egehan - Umut": {
+      "points": 250,
+      "agreement": 0.904,
+      "kappa": 0.694
+    },
+    "Metehan - Umut": {
+      "points": 250,
+      "agreement": 0.924,
+      "kappa": 0.721
+    },
+    "all": {
+      "points": 250,
+      "same_label": 219,
+      "fleiss_kappa": 0.696
+    }
+  },
+  "warnings": []
+}

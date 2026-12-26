@@ -1,0 +1,7 @@
+{
+  "source": "stratum_areas.js, Google Earth Engine, 2026-12-25",
+  "check": "stratum and all six predictions matched the saved CSV at 100 of 100 points tested",
+  "strata": {"1": "persistent candidate", "2": "candidate only in 2025", "3": "Dynamic World change only", "4": "stable vegetation", "5": "everything else"},
+  "area_km2": {"1": 4.314624, "2": 4.779437, "3": 8.652079, "4": 49.018847, "5": 82.395193},
+  "v6_change_km2": {"1": 2.042177, "2": 0.655235, "3": 1.984349, "4": 0.0, "5": 4.225912}
+}
